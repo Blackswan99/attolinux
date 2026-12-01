@@ -2,6 +2,11 @@ name: Tiny kernel SSH test
 
 on:
   workflow_dispatch:
+    inputs:
+      quick_check:
+        description: Test only 128, 20, 19 and 18 MiB
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      QUICK_CHECK: ${{ inputs.quick_check }}
       PHYSICAL_START: ${{ matrix.physical_start }}
       KERNEL_COMMIT: fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7
     steps:
@@ -226,7 +232,7 @@ jobs:
                               guest.wait()
 
           report = Path('../report')
-          sizes = (128, 32, 31, 30, 29, 28, 24, 20, *range(18, 7, -1))
+          sizes = (128, 20, 19, 18) if os.environ['QUICK_CHECK'] == 'true' else (128, 32, 31, 30, 29, 28, 24, *range(20, 7, -1))
           rows = ['### QEMU RAM sweep', '', '| Guest RAM | Attempt 1 | Attempt 2 |', '| ---: | --- | --- |']
           stable = []
           for size in sizes:
