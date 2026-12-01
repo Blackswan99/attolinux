@@ -68,7 +68,7 @@ All measurements below use Linux 6.12.120 at `fa3ff5a9c`.
 | `x86_64_defconfig` | 2,922 | 1,789,168 | 13,612,544 | [Reference build](https://github.com/Blackswan99/attolinux/actions/runs/46706722633) |
 | `tinyconfig` + shell and IPv4 | 855 | 557,126 | 1,483,776 | [QEMU BusyBox and ICMP test passed](https://github.com/Blackswan99/attolinux/actions/runs/46711724384) |
 
-The first Dropbear public-key test is [running in GitHub Actions](https://github.com/Blackswan99/attolinux/actions/runs/46713824025).
+[SSH test run #2](https://github.com/Blackswan99/attolinux/actions/runs/46717945338) confirmed guest boot, IPv4 and Dropbear public-key authentication. The PTY shell assertion failed. See the [SSH workflow runs](https://github.com/Blackswan99/attolinux/actions/workflows/kernel-ssh.yml) for the latest verification.
 
 `cloc` counts complete compiled C and assembly files, including inactive conditional blocks. Headers, generated sources and host build tools are excluded. The count excludes userspace and represents the measured source footprint of this configuration.
 
