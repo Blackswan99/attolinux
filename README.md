@@ -84,6 +84,18 @@ The kernel configurations differed only in `CONFIG_PHYSICAL_START`. See the [loa
 
 `cloc` counts complete compiled C and assembly files, including inactive conditional blocks. Headers, generated sources and host build tools are excluded. The count excludes userspace and represents the measured source footprint of this configuration.
 
+
+### Headless IPv4-only kernel
+
+Enable **Compare baseline and headless kernels at a 2 MiB load address** in the SSH workflow to repeat the comparison. The headless profile disables IPv6, virtual terminals and the input, serio and HID subsystems. Both profiles passed the same IPv4 and non-root SSH PTY test at 20 MiB and failed at 19 MiB.
+
+| Profile | Compiled C/assembly files | Code lines | `bzImage` bytes | Lowest verified guest RAM |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 908 | 579,573 | 1,573,888 | 20 MiB |
+| Headless | 840 | 514,971 | 1,373,184 | 20 MiB |
+
+The headless kernel saved 200,704 bytes and 64,602 counted code lines. Its compressed kernel and initramfs total 2,579,673 bytes. See the [comparison run](https://github.com/Blackswan99/attolinux/actions/runs/46736730733).
+
 ## License
 
 GPL-2.0-only for AttoLinux project code; upstream components retain their own licenses.
