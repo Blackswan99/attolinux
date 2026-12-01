@@ -155,6 +155,7 @@ jobs:
         working-directory: kernel
         run: |
           timeout 110s python3 -u - <<'PY'
+          import os
           import subprocess
           import time
           from pathlib import Path
@@ -184,8 +185,12 @@ jobs:
               try:
                   while guest.poll() is None and time.monotonic() < deadline:
                       try:
-                          result = subprocess.run([*ssh, command], stdin=subprocess.DEVNULL,
-                                                  text=True, capture_output=True, timeout=8)
+                          # Keep the input pipe open until the remote command exits.
+                          # EOF can hang up a Dropbear PTY while the child starts.
+                          read_fd, write_fd = os.pipe()
+                          with os.fdopen(read_fd, 'rb') as ssh_input, os.fdopen(write_fd, 'wb'):
+                              result = subprocess.run([*ssh, command], stdin=ssh_input,
+                                                      text=True, capture_output=True, timeout=8)
                       except subprocess.TimeoutExpired:
                           result = None
                       if result and result.returncode == 0 and 'ATTO_SSH_OK' in result.stdout.splitlines():
@@ -193,6 +198,7 @@ jobs:
                       time.sleep(1)
                   else:
                       if result:
+                          print(f"SSH exited {result.returncode}")
                           print(result.stdout + result.stderr)
                       raise SystemExit('Dropbear public-key login or non-root PTY shell failed')
                   print(result.stdout)
