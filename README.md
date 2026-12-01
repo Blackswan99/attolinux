@@ -69,7 +69,19 @@ All measurements below use Linux 6.12.120 at `fa3ff5a9c`.
 | `tinyconfig` + shell and IPv4 | 855 | 557,126 | 1,483,776 | [QEMU BusyBox and ICMP test passed](https://github.com/Blackswan99/attolinux/actions/runs/46711724384) |
 | `tinyconfig` + shell, IPv4 and SSH | 908 | 579,573 | 1,573,888 | [QEMU Dropbear public-key login and non-root PTY shell passed](https://github.com/Blackswan99/attolinux/actions/runs/46721063665) |
 
-The SSH test uses one virtual CPU and 128 MiB of guest RAM. The compressed test initramfs adds 1,205,980 bytes.
+The compressed SSH test initramfs adds 1,205,980 bytes.
+
+### Minimum tested guest RAM
+
+The SSH image passed twice at **30 MiB** in QEMU (`pc`, TCG, one virtual CPU). The check covers boot, IPv4 ICMP, Dropbear public-key authentication and command execution in a non-root PTY shell. Each VM had 20 seconds to start the SSH checks.
+
+| Guest RAM | Outcome |
+| ---: | --- |
+| 30–32 MiB | Both attempts passed at each size |
+| 24–29 MiB | QEMU exited before the SSH check at each size |
+| 128 MiB | Both control attempts passed |
+
+See the [initial RAM sweep](https://github.com/Blackswan99/attolinux/actions/runs/46723980385) and the [1 MiB sweep](https://github.com/Blackswan99/attolinux/actions/runs/46724943553) for the full results. This is the lowest verified guest RAM for the current QEMU configuration.
 
 `cloc` counts complete compiled C and assembly files, including inactive conditional blocks. Headers, generated sources and host build tools are excluded. The count excludes userspace and represents the measured source footprint of this configuration.
 
