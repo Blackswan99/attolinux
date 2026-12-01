@@ -12,9 +12,19 @@ defaults:
 
 jobs:
   smoke:
+    name: SSH RAM sweep (load at ${{ matrix.load_mib }} MiB)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - load_mib: 16
+            physical_start: '0x1000000'
+          - load_mib: 2
+            physical_start: '0x200000'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      PHYSICAL_START: ${{ matrix.physical_start }}
       KERNEL_COMMIT: fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7
     steps:
       - name: Install build tools
@@ -36,7 +46,10 @@ jobs:
           for option in "${required[@]}"; do
             scripts/config --enable "$option"
           done
+          scripts/config --set-val PHYSICAL_START "$PHYSICAL_START"
           make ARCH=x86_64 olddefconfig
+          grep -Fx "CONFIG_PHYSICAL_START=$PHYSICAL_START" .config
+          grep -Fx "# CONFIG_RELOCATABLE is not set" .config
           for option in "${required[@]}"; do
             if ! grep -Fxq "CONFIG_${option}=y" .config; then
               echo "Missing required kernel option: CONFIG_$option" >&2
@@ -68,6 +81,7 @@ jobs:
             echo "- Commit: $KERNEL_COMMIT"
             echo "- Kernel: $(make -s kernelversion)"
             echo "- Compiler: $(gcc -dumpfullversion)"
+            echo "- Physical load address: $PHYSICAL_START"
             echo "- Configuration: tinyconfig plus boot, IPv4 and SSH options"
             echo "- Compiled tracked C/assembly files: $(wc -l < compiled-sources.txt)"
             echo "- Compressed kernel bytes: $(stat -c %s arch/x86/boot/bzImage)"
@@ -154,7 +168,7 @@ jobs:
       - name: Verify IPv4 and non-root SSH PTY across RAM sizes
         working-directory: kernel
         run: |
-          timeout 480s python3 -u - <<'PY'
+          timeout 1000s python3 -u - <<'PY'
           import os
           import subprocess
           import time
@@ -212,7 +226,7 @@ jobs:
                               guest.wait()
 
           report = Path('../report')
-          sizes = (128, *range(32, 23, -1))
+          sizes = (128, 32, 31, 30, 29, 28, 24, 20, *range(18, 7, -1))
           rows = ['### QEMU RAM sweep', '', '| Guest RAM | Attempt 1 | Attempt 2 |', '| ---: | --- | --- |']
           stable = []
           for size in sizes:
@@ -233,6 +247,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: kernel-ssh-report
+          name: kernel-ssh-report-load-${{ matrix.load_mib }}mib
           path: report/
           retention-days: 7
