@@ -73,15 +73,14 @@ The compressed SSH test initramfs adds 1,205,980 bytes.
 
 ### Minimum tested guest RAM
 
-The SSH image passed twice at **30 MiB** in QEMU (`pc`, TCG, one virtual CPU). The check covers boot, IPv4 ICMP, Dropbear public-key authentication and command execution in a non-root PTY shell. Each VM had 20 seconds to start the SSH checks.
+AttoLinux passed the full SSH test at **20 MiB** of guest RAM after lowering the fixed kernel load address. Both variants used Linux 6.12.120, QEMU (`pc`, TCG), one virtual CPU and the same BusyBox, musl and Dropbear package versions. The check covers boot, IPv4 ICMP, Dropbear public-key authentication and command execution in a non-root PTY shell.
 
-| Guest RAM | Outcome |
-| ---: | --- |
-| 30–32 MiB | Both attempts passed at each size |
-| 24–29 MiB | QEMU exited before the SSH check at each size |
-| 128 MiB | Both control attempts passed |
+| Fixed kernel load address | Smallest verified guest RAM | Next lower tested size |
+| ---: | ---: | --- |
+| 16 MiB | 30 MiB, 2/2 passes | 29 MiB, 0/2 passes. QEMU exited before the SSH check. |
+| 2 MiB | 20 MiB, 4/4 passes across two runs | 19 MiB, 0/2 passes. Both boots panicked out of memory. |
 
-See the [initial RAM sweep](https://github.com/Blackswan99/attolinux/actions/runs/46723980385) and the [1 MiB sweep](https://github.com/Blackswan99/attolinux/actions/runs/46724943553) for the full results. This is the lowest verified guest RAM for the current QEMU configuration.
+The kernel configurations differed only in `CONFIG_PHYSICAL_START`. See the [load-address comparison](https://github.com/Blackswan99/attolinux/actions/runs/46727299453) and the [19 MiB confirmation](https://github.com/Blackswan99/attolinux/actions/runs/46730073372/job/142938690651). Each variant passed its 128 MiB control. These values apply to the tested QEMU configuration.
 
 `cloc` counts complete compiled C and assembly files, including inactive conditional blocks. Headers, generated sources and host build tools are excluded. The count excludes userspace and represents the measured source footprint of this configuration.
 
