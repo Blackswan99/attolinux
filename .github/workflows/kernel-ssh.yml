@@ -151,23 +151,15 @@ jobs:
           ./usr/gen_init_cpio initramfs.list | gzip -n > smoke.cpio.gz
           cp test-ssh/guest-packages.txt ../report/
           echo "- SSH test initramfs bytes: $(stat -c %s smoke.cpio.gz)" >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify IPv4 SSH login and non-root PTY shell
+      - name: Verify IPv4 and non-root SSH PTY across RAM sizes
         working-directory: kernel
         run: |
-          timeout 110s python3 -u - <<'PY'
+          timeout 480s python3 -u - <<'PY'
           import os
           import subprocess
           import time
           from pathlib import Path
 
-          qemu = [
-              'qemu-system-x86_64', '-machine', 'pc,accel=tcg', '-cpu', 'max',
-              '-m', '128', '-smp', '1', '-display', 'none', '-monitor', 'none',
-              '-serial', 'stdio', '-no-reboot', '-kernel', 'arch/x86/boot/bzImage',
-              '-initrd', 'smoke.cpio.gz', '-append', 'console=ttyS0 panic=1',
-              '-netdev', 'user,id=net0,hostfwd=tcp:127.0.0.1:22222-10.0.2.15:2222',
-              '-device', 'virtio-net-pci,netdev=net0',
-          ]
           ssh = [
               'ssh', '-tt', '-p', '22222', '-i', 'test-ssh/client',
               '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
@@ -176,39 +168,67 @@ jobs:
               'atto@127.0.0.1',
           ]
           command = "exec /bin/sh -ic 'set -e; test -t 0; test \"$(/bin/busybox id -u)\" = 1000; echo ATTO_SSH_OK'"
-          log = Path('../report/qemu.log')
-          deadline = time.monotonic() + 85
-          result = None
-          with log.open('w') as serial, subprocess.Popen(
-              qemu, stdin=subprocess.DEVNULL, stdout=serial, stderr=subprocess.STDOUT
-          ) as guest:
-              try:
-                  while guest.poll() is None and time.monotonic() < deadline:
-                      try:
-                          # Keep the input pipe open until the remote command exits.
-                          # EOF can hang up a Dropbear PTY while the child starts.
-                          read_fd, write_fd = os.pipe()
-                          with os.fdopen(read_fd, 'rb') as ssh_input, os.fdopen(write_fd, 'wb'):
-                              result = subprocess.run([*ssh, command], stdin=ssh_input,
-                                                      text=True, capture_output=True, timeout=8)
-                      except subprocess.TimeoutExpired:
-                          result = None
-                      if result and result.returncode == 0 and 'ATTO_SSH_OK' in result.stdout.splitlines():
-                          break
-                      time.sleep(1)
-                  else:
+          def check_guest(ram_mib, attempt):
+              qemu = [
+                  'qemu-system-x86_64', '-machine', 'pc,accel=tcg', '-cpu', 'max',
+                  '-m', str(ram_mib), '-smp', '1', '-display', 'none', '-monitor', 'none',
+                  '-serial', 'stdio', '-no-reboot', '-kernel', 'arch/x86/boot/bzImage',
+                  '-initrd', 'smoke.cpio.gz', '-append', 'console=ttyS0 panic=1',
+                  '-netdev', 'user,id=net0,hostfwd=tcp:127.0.0.1:22222-10.0.2.15:2222',
+                  '-device', 'virtio-net-pci,netdev=net0',
+              ]
+              label = f'{ram_mib}mib-{attempt}'
+              log = report / f'qemu-{label}.log'
+              deadline = time.monotonic() + 20
+              result = None
+              with log.open('w') as serial, subprocess.Popen(
+                  qemu, stdin=subprocess.DEVNULL, stdout=serial, stderr=subprocess.STDOUT
+              ) as guest:
+                  try:
+                      while guest.poll() is None and time.monotonic() < deadline:
+                          try:
+                              read_fd, write_fd = os.pipe()
+                              # Keep the PTY open until the remote command returns.
+                              with os.fdopen(read_fd, 'rb') as ssh_input, os.fdopen(write_fd, 'wb'):
+                                  result = subprocess.run([*ssh, command], stdin=ssh_input,
+                                                          text=True, capture_output=True, timeout=6)
+                          except subprocess.TimeoutExpired:
+                              result = None
+                          if result and result.returncode == 0 and 'ATTO_SSH_OK' in result.stdout.splitlines():
+                              (report / f'ssh-{label}.log').write_text(result.stdout)
+                              return 'pass'
+                          time.sleep(0.5)
                       if result:
-                          print(f"SSH exited {result.returncode}")
-                          print(result.stdout + result.stderr)
-                      raise SystemExit('Dropbear public-key login or non-root PTY shell failed')
-                  print(result.stdout)
-                  Path('../report/ssh.log').write_text(result.stdout)
-              finally:
-                  guest.terminate()
-                  guest.wait(timeout=5)
-                  print(log.read_text(errors='replace'))
+                          (report / f'ssh-{label}.log').write_text(result.stdout + result.stderr)
+                      status = guest.poll()
+                      return f'QEMU exited ({status})' if status is not None else 'timeout'
+                  finally:
+                      if guest.poll() is None:
+                          guest.terminate()
+                          try:
+                              guest.wait(timeout=5)
+                          except subprocess.TimeoutExpired:
+                              guest.kill()
+                              guest.wait()
+
+          report = Path('../report')
+          sizes = (128, 64, 48, 32, 24, 20, 16, 12, 8)
+          rows = ['### QEMU RAM sweep', '', '| Guest RAM | Attempt 1 | Attempt 2 |', '| ---: | --- | --- |']
+          stable = []
+          for size in sizes:
+              results = [check_guest(size, attempt) for attempt in (1, 2)]
+              rows.append(f'| {size} MiB | {results[0]} | {results[1]} |')
+              print(rows[-1], flush=True)
+              if results == ['pass', 'pass']:
+                  stable.append(size)
+          rows.extend(['', f'Lowest size passing twice: {min(stable)} MiB.' if stable else 'No size passed twice.'])
+          summary = '\n'.join(rows) + '\n'
+          (report / 'ram-sweep.md').write_text(summary)
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as out:
+              out.write('\n' + summary)
+          if 128 not in stable:
+              raise SystemExit('128 MiB control failed')
           PY
-          echo 'QEMU test passed: IPv4 ICMP and Dropbear public-key login to a non-root PTY shell.' >> "$GITHUB_STEP_SUMMARY"
       - name: Upload measurement report
         if: always()
         uses: actions/upload-artifact@v6
