@@ -67,7 +67,6 @@ All measurements below use Linux 6.12.120 at `fa3ff5a9c`.
 | --- | ---: | ---: | ---: | --- |
 | `x86_64_defconfig` | 2,922 | 1,789,168 | 13,612,544 | [Reference build](https://github.com/Blackswan99/attolinux/actions/runs/46706722633) |
 | `tinyconfig` + shell and IPv4 | 855 | 557,126 | 1,483,776 | [QEMU BusyBox and ICMP test passed](https://github.com/Blackswan99/attolinux/actions/runs/46711724384) |
-
 | `tinyconfig` + shell, IPv4 and SSH | 908 | 579,573 | 1,573,888 | [QEMU Dropbear public-key login and non-root PTY shell passed](https://github.com/Blackswan99/attolinux/actions/runs/46721063665) |
 
 The SSH test uses one virtual CPU and 128 MiB of guest RAM. The compressed test initramfs adds 1,205,980 bytes.
