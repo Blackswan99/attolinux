@@ -1,0 +1,209 @@
+name: Tiny kernel SSH test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KERNEL_COMMIT: fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev cloc qemu-system-x86 openssh-client
+      - name: Fetch pinned Linux 6.12.120
+        run: |
+          git init kernel
+          git -C kernel remote add origin https://github.com/Blackswan99/attolinux-kernel.git
+          git -C kernel fetch --depth=1 origin "$KERNEL_COMMIT"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$KERNEL_COMMIT"
+      - name: Build x86-64 tiny kernel
+        working-directory: kernel
+        run: |
+          make ARCH=x86_64 tinyconfig
+          required=(64BIT PRINTK BINFMT_ELF BINFMT_SCRIPT BLK_DEV_INITRD RD_GZIP TTY SERIAL_8250 SERIAL_8250_CONSOLE PCI NET INET NETDEVICES NET_CORE VIRTIO_MENU VIRTIO_PCI VIRTIO_NET MULTIUSER UNIX UNIX98_PTYS DEVTMPFS PROC_FS FUTEX)
+          for option in "${required[@]}"; do
+            scripts/config --enable "$option"
+          done
+          make ARCH=x86_64 olddefconfig
+          for option in "${required[@]}"; do
+            if ! grep -Fxq "CONFIG_${option}=y" .config; then
+              echo "Missing required kernel option: CONFIG_$option" >&2
+              exit 1
+            fi
+          done
+          make ARCH=x86_64 -j"$(nproc)" bzImage
+      - name: Measure source footprint and binary size
+        working-directory: kernel
+        run: |
+          python3 scripts/clang-tools/gen_compile_commands.py
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          root = pathlib.Path.cwd()
+          files = set()
+          tracked = set(subprocess.check_output(['git', 'ls-files'], text=True).splitlines())
+          for entry in json.loads(pathlib.Path('compile_commands.json').read_text()):
+              path = pathlib.Path(entry['directory'], entry['file']).resolve()
+              if path.is_relative_to(root):
+                  name = path.relative_to(root).as_posix()
+                  if name in tracked and path.suffix in ('.c', '.S') and not name.startswith(('scripts/', 'tools/')):
+                      files.add(name)
+          assert files, 'No compiled source files identified'
+          pathlib.Path('compiled-sources.txt').write_text('\n'.join(sorted(files)) + '\n')
+          PY
+          cloc --list-file=compiled-sources.txt --json --out=compiled-sloc.json
+          {
+            echo '## Tiny kernel with SSH'
+            echo "- Commit: $KERNEL_COMMIT"
+            echo "- Kernel: $(make -s kernelversion)"
+            echo "- Compiler: $(gcc -dumpfullversion)"
+            echo "- Configuration: tinyconfig plus boot, IPv4 and SSH options"
+            echo "- Compiled tracked C/assembly files: $(wc -l < compiled-sources.txt)"
+            echo "- Compressed kernel bytes: $(stat -c %s arch/x86/boot/bzImage)"
+            echo "- ELF vmlinux bytes: $(stat -c %s vmlinux)"
+            echo '### Source line counts'
+            echo '~~~json'
+            cat compiled-sloc.json
+            echo '~~~'
+            echo 'Counts whole compiled translation units, including inactive conditional blocks. Headers, generated sources and host tools are excluded. This is a proxy, not a count of linked or preprocessed code.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p ../report
+          cp .config ../report/kernel.config
+          cp compiled-sources.txt compiled-sloc.json ../report/
+      - name: Build Alpine BusyBox and Dropbear initramfs
+        working-directory: kernel
+        run: |
+          mkdir -p guest/{bin,dev,etc/dropbear,home/atto/.ssh,proc,usr/sbin} test-ssh
+          ssh-keygen -q -N '' -t ed25519 -f test-ssh/client
+          cp test-ssh/client.pub guest/home/atto/.ssh/authorized_keys
+          docker run --rm -i -v "$PWD/guest:/guest" -v "$PWD/test-ssh:/keys" \
+            -e RUNNER_UID="$(id -u)" -e RUNNER_GID="$(id -g)" alpine:3.23 sh -es <<'ALPINE'
+          apk add --no-cache dropbear
+          cp -L /bin/busybox /guest/bin/busybox
+          cp -L /usr/sbin/dropbear /guest/usr/sbin/dropbear
+          { ldd /bin/busybox; ldd /usr/sbin/dropbear; } > /tmp/linked-libraries
+          awk '{ for (i=1; i<=NF; i++) if ($i ~ /^\//) print $i }' /tmp/linked-libraries |
+            sort -u | while read -r lib; do
+              mkdir -p "/guest$(dirname "$lib")"
+              cp -L "$lib" "/guest$lib"
+            done
+          dropbearkey -t ed25519 -f /guest/etc/dropbear/hostkey
+          dropbearkey -y -f /guest/etc/dropbear/hostkey |
+            awk '$1 == "ssh-ed25519" {print "[127.0.0.1]:22222 " $1 " " $2}' > /keys/known_hosts
+          apk info -v busybox musl dropbear > /keys/guest-packages.txt
+          chown -R "$RUNNER_UID:$RUNNER_GID" /guest /keys
+          ALPINE
+          test -s test-ssh/known_hosts
+          printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'atto:x:1000:1000:AttoLinux:/home/atto:/bin/sh' > guest/etc/passwd
+          printf '%s\n' 'root:x:0:' 'atto:x:1000:' > guest/etc/group
+          printf '%s\n' 'root:*:1:0:99999:7:::' 'atto:$6$disabled$invalid:1:0:99999:7:::' > guest/etc/shadow
+          printf '%s\n' '/bin/sh' > guest/etc/shells
+          cat > guest/init <<'INIT'
+          #!/bin/sh
+          set -eu
+          export PATH=/bin:/usr/sbin
+          /bin/busybox --install -s /bin
+          mount -t devtmpfs devtmpfs /dev
+          mkdir -p /dev/pts
+          mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
+          mount -t proc proc /proc
+          ip link set lo up
+          ip link set eth0 up
+          ip addr add 10.0.2.15/24 dev eth0
+          ping -c 1 -W 5 10.0.2.2
+          exec /usr/sbin/dropbear -F -E -s -w -p 10.0.2.15:2222 -r /etc/dropbear/hostkey
+          INIT
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path('guest')
+          lines = []
+          for path in sorted(root.rglob('*')):
+              name = '/' + path.relative_to(root).as_posix()
+              owner = '1000 1000' if name.startswith('/home/atto') else '0 0'
+              if path.is_dir():
+                  mode = '0700' if name.endswith('/.ssh') else '0755'
+                  lines.append(f'dir {name} {mode} {owner}')
+                  continue
+              if name.endswith(('/authorized_keys', '/hostkey', '/shadow')):
+                  mode = '0600'
+              elif name in ('/init', '/bin/busybox', '/usr/sbin/dropbear'):
+                  mode = '0755'
+              else:
+                  mode = '0644'
+              lines.append(f'file {name} {path} {mode} {owner}')
+          lines.extend(['slink /bin/sh busybox 0777 0 0', 'nod /dev/console 0600 0 0 c 5 1'])
+          Path('initramfs.list').write_text('\n'.join(lines) + '\n')
+          PY
+          ./usr/gen_init_cpio initramfs.list | gzip -n > smoke.cpio.gz
+          cp test-ssh/guest-packages.txt ../report/
+          echo "- SSH test initramfs bytes: $(stat -c %s smoke.cpio.gz)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify IPv4 SSH login and non-root PTY shell
+        working-directory: kernel
+        run: |
+          timeout 110s python3 -u - <<'PY'
+          import subprocess
+          import time
+          from pathlib import Path
+
+          qemu = [
+              'qemu-system-x86_64', '-machine', 'pc,accel=tcg', '-cpu', 'max',
+              '-m', '128', '-smp', '1', '-display', 'none', '-monitor', 'none',
+              '-serial', 'stdio', '-no-reboot', '-kernel', 'arch/x86/boot/bzImage',
+              '-initrd', 'smoke.cpio.gz', '-append', 'console=ttyS0 panic=1',
+              '-netdev', 'user,id=net0,hostfwd=tcp:127.0.0.1:22222-10.0.2.15:2222',
+              '-device', 'virtio-net-pci,netdev=net0',
+          ]
+          ssh = [
+              'ssh', '-tt', '-p', '22222', '-i', 'test-ssh/client',
+              '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+              '-o', 'PreferredAuthentications=publickey', '-o', 'ConnectTimeout=3',
+              '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=test-ssh/known_hosts',
+              'atto@127.0.0.1',
+          ]
+          command = 'test -t 0 && test "$(id -u)" = 1000 && printf "%s%s\\n" ATTO_SSH_ OK; exit\n'
+          log = Path('../report/qemu.log')
+          deadline = time.monotonic() + 85
+          result = None
+          with log.open('w') as serial, subprocess.Popen(
+              qemu, stdin=subprocess.DEVNULL, stdout=serial, stderr=subprocess.STDOUT
+          ) as guest:
+              try:
+                  while guest.poll() is None and time.monotonic() < deadline:
+                      try:
+                          result = subprocess.run(ssh, input=command, text=True, capture_output=True, timeout=8)
+                      except subprocess.TimeoutExpired:
+                          result = None
+                      if result and result.returncode == 0 and 'ATTO_SSH_OK' in result.stdout.splitlines():
+                          break
+                      time.sleep(1)
+                  else:
+                      if result:
+                          print(result.stdout + result.stderr)
+                      raise SystemExit('Dropbear public-key login or non-root PTY shell failed')
+                  print(result.stdout)
+                  Path('../report/ssh.log').write_text(result.stdout)
+              finally:
+                  guest.terminate()
+                  guest.wait(timeout=5)
+                  print(log.read_text(errors='replace'))
+          PY
+          echo 'QEMU test passed: IPv4 ICMP and Dropbear public-key login to a non-root PTY shell.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurement report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: kernel-ssh-report
+          path: report/
+          retention-days: 7
