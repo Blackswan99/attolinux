@@ -114,11 +114,11 @@ jobs:
           #!/bin/sh
           set -eu
           export PATH=/bin:/usr/sbin
+          /bin/busybox mount -t proc proc /proc
           /bin/busybox --install -s /bin
           mount -t devtmpfs devtmpfs /dev
           mkdir -p /dev/pts
           mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
-          mount -t proc proc /proc
           ip link set lo up
           ip link set eth0 up
           ip addr add 10.0.2.15/24 dev eth0
@@ -174,7 +174,7 @@ jobs:
               '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=test-ssh/known_hosts',
               'atto@127.0.0.1',
           ]
-          command = 'test -t 0 && test "$(id -u)" = 1000 && printf "%s%s\\n" ATTO_SSH_ OK; exit\n'
+          command = "exec /bin/sh -ic 'set -e; test -t 0; test \"$(/bin/busybox id -u)\" = 1000; echo ATTO_SSH_OK'"
           log = Path('../report/qemu.log')
           deadline = time.monotonic() + 85
           result = None
@@ -184,7 +184,8 @@ jobs:
               try:
                   while guest.poll() is None and time.monotonic() < deadline:
                       try:
-                          result = subprocess.run(ssh, input=command, text=True, capture_output=True, timeout=8)
+                          result = subprocess.run([*ssh, command], stdin=subprocess.DEVNULL,
+                                                  text=True, capture_output=True, timeout=8)
                       except subprocess.TimeoutExpired:
                           result = None
                       if result and result.returncode == 0 and 'ATTO_SSH_OK' in result.stdout.splitlines():
