@@ -1,0 +1,139 @@
+name: Tiny kernel smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      KERNEL_COMMIT: fa3ff5a9ce6f5ada4510bda0d8b891018a0be4b7
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev cloc busybox-static qemu-system-x86
+      - name: Fetch pinned Linux 6.12.120
+        run: |
+          git init kernel
+          git -C kernel remote add origin https://github.com/Blackswan99/attolinux-kernel.git
+          git -C kernel fetch --depth=1 origin "$KERNEL_COMMIT"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$KERNEL_COMMIT"
+      - name: Build x86-64 tiny kernel
+        working-directory: kernel
+        run: |
+          make ARCH=x86_64 tinyconfig
+          required=(64BIT PRINTK BINFMT_ELF BINFMT_SCRIPT BLK_DEV_INITRD RD_GZIP TTY SERIAL_8250 SERIAL_8250_CONSOLE PCI NET INET NETDEVICES VIRTIO_PCI VIRTIO_NET)
+          for option in "${required[@]}"; do
+            scripts/config --enable "$option"
+          done
+          make ARCH=x86_64 olddefconfig
+          for option in "${required[@]}"; do
+            if ! grep -Fxq "CONFIG_${option}=y" .config; then
+              echo "Missing required kernel option: CONFIG_$option" >&2
+              exit 1
+            fi
+          done
+          make ARCH=x86_64 -j"$(nproc)" bzImage
+      - name: Measure source footprint and binary size
+        working-directory: kernel
+        run: |
+          python3 scripts/clang-tools/gen_compile_commands.py
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          root = pathlib.Path.cwd()
+          files = set()
+          tracked = set(subprocess.check_output(['git', 'ls-files'], text=True).splitlines())
+          for entry in json.loads(pathlib.Path('compile_commands.json').read_text()):
+              path = pathlib.Path(entry['directory'], entry['file']).resolve()
+              if path.is_relative_to(root):
+                  name = path.relative_to(root).as_posix()
+                  if name in tracked and path.suffix in ('.c', '.S') and not name.startswith(('scripts/', 'tools/')):
+                      files.add(name)
+          assert files, 'No compiled source files identified'
+          pathlib.Path('compiled-sources.txt').write_text('\n'.join(sorted(files)) + '\n')
+          PY
+          cloc --list-file=compiled-sources.txt --json --out=compiled-sloc.json
+          {
+            echo '## Tiny kernel measurement'
+            echo "- Commit: $KERNEL_COMMIT"
+            echo "- Kernel: $(make -s kernelversion)"
+            echo "- Compiler: $(gcc -dumpfullversion)"
+            echo "- Configuration: tinyconfig plus boot and IPv4 options"
+            echo "- Compiled tracked C/assembly files: $(wc -l < compiled-sources.txt)"
+            echo "- Compressed kernel bytes: $(stat -c %s arch/x86/boot/bzImage)"
+            echo "- ELF vmlinux bytes: $(stat -c %s vmlinux)"
+            echo '### Source line counts'
+            echo '~~~json'
+            cat compiled-sloc.json
+            echo '~~~'
+            echo 'Counts whole compiled translation units, including inactive conditional blocks. Headers, generated sources and host tools are excluded. This is a proxy, not a count of linked or preprocessed code.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p ../report
+          cp .config ../report/kernel.config
+          cp compiled-sources.txt compiled-sloc.json ../report/
+      - name: Boot BusyBox and test VirtIO IPv4
+        working-directory: kernel
+        run: |
+          cat > guest-init <<'INIT'
+          #!/bin/sh
+          set -eu
+          export PATH=/bin
+          /bin/busybox sh -c 'test "$(( 6 * 7 ))" = 42 && echo ATTO_SHELL_OK'
+          /bin/busybox ip link set eth0 up
+          /bin/busybox ip addr add 10.0.2.15/24 dev eth0
+          /bin/busybox ping -c 1 -W 5 10.0.2.2
+          echo ATTO_IPV4_OK
+          exec /bin/busybox sh -i
+          INIT
+          cat > initramfs.list <<EOF
+          dir /bin 0755 0 0
+          dir /dev 0755 0 0
+          nod /dev/console 0600 0 0 c 5 1
+          file /bin/busybox $(command -v busybox) 0755 0 0
+          slink /bin/sh busybox 0777 0 0
+          file /init guest-init 0755 0 0
+          EOF
+          ./usr/gen_init_cpio initramfs.list | gzip -n > smoke.cpio.gz
+          timeout 90s python3 -u - <<'PY' | tee ../report/qemu.log
+          import subprocess
+
+          args = [
+              'qemu-system-x86_64', '-machine', 'pc,accel=tcg',
+              '-m', '128', '-smp', '1', '-display', 'none',
+              '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
+              '-kernel', 'arch/x86/boot/bzImage', '-initrd', 'smoke.cpio.gz',
+              '-append', 'console=ttyS0 panic=1',
+              '-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0',
+          ]
+          with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors='replace') as qemu:
+              seen = set()
+              try:
+                  for line in qemu.stdout:
+                      print(line, end='')
+                      seen.add(line.strip())
+                      if {'ATTO_SHELL_OK', 'ATTO_IPV4_OK'} <= seen:
+                          break
+                  else:
+                      raise SystemExit('Guest did not pass shell and IPv4 tests')
+              finally:
+                  qemu.terminate()
+          PY
+          echo 'QEMU smoke test passed: BusyBox shell and VirtIO IPv4/ICMP.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurement report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: kernel-tiny-smoke
+          path: report/
+          retention-days: 7
