@@ -20,7 +20,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev cloc qemu-system-x86 openssh-client
+          sudo apt-get install -y --no-install-recommends build-essential flex bison bc libelf-dev libssl-dev cloc qemu-system-x86 openssh-client
       - name: Fetch pinned Linux 6.12.120
         run: |
           git init kernel
@@ -105,6 +105,7 @@ jobs:
           chown -R "$RUNNER_UID:$RUNNER_GID" /guest /keys
           ALPINE
           test -s test-ssh/known_hosts
+          test -f guest/lib/ld-musl-x86_64.so.1
           printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'atto:x:1000:1000:AttoLinux:/home/atto:/bin/sh' > guest/etc/passwd
           printf '%s\n' 'root:x:0:' 'atto:x:1000:' > guest/etc/group
           printf '%s\n' 'root:*:1:0:99999:7:::' 'atto:$6$disabled$invalid:1:0:99999:7:::' > guest/etc/shadow
@@ -138,7 +139,8 @@ jobs:
                   continue
               if name.endswith(('/authorized_keys', '/hostkey', '/shadow')):
                   mode = '0600'
-              elif name in ('/init', '/bin/busybox', '/usr/sbin/dropbear'):
+              # The kernel executes the ELF interpreter as well as the program.
+              elif name in ('/init', '/bin/busybox', '/usr/sbin/dropbear', '/lib/ld-musl-x86_64.so.1'):
                   mode = '0755'
               else:
                   mode = '0644'
