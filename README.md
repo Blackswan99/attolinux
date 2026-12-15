@@ -96,6 +96,17 @@ Enable **Compare baseline and headless kernels at a 2 MiB load address** in the 
 
 The headless kernel saved 200,704 bytes and 64,602 counted code lines. Its compressed kernel and initramfs total 2,579,673 bytes. See the [comparison run](https://github.com/Blackswan99/attolinux/actions/runs/46736730733).
 
+### Gzip-only initramfs support
+
+Select **Compare headless kernels with and without extra initramfs decoders** in the SSH workflow. Both profiles use the 2 MiB kernel load address and the same gzip-compressed initramfs layout. The `headless-gzip` profile disables bzip2, LZMA, XZ, LZO, LZ4 and Zstandard decoding for external initramfs archives. The kernel image itself still uses XZ.
+
+| Profile | Compiled C/assembly files | Code lines | `bzImage` bytes | Lowest verified guest RAM |
+| --- | ---: | ---: | ---: | ---: |
+| Headless | 840 | 514,971 | 1,373,184 | 20 MiB |
+| Headless, gzip-only initramfs | 814 | 504,641 | 1,307,648 | 20 MiB |
+
+The gzip-only profile saves 64 KiB of compressed kernel size. The kernel and initramfs total 2,514,136 bytes. Both profiles passed twice at 20 MiB and failed twice at 19 MiB. See the [decoder comparison run](https://github.com/Blackswan99/attolinux/actions/runs/49611524575).
+
 ## License
 
 GPL-2.0-only for AttoLinux project code; upstream components retain their own licenses.
