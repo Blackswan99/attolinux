@@ -11,6 +11,10 @@ on:
         description: Compare baseline and headless kernels at a 2 MiB load address
         type: boolean
         default: false
+      compare_gzip_initramfs:
+        description: Compare headless kernels with and without extra initramfs decoders (takes precedence over other inputs)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,16 +30,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - profile: ${{ inputs.compare_headless && 'headless' || 'baseline' }}
-            load_mib: ${{ inputs.compare_headless && 2 || 16 }}
-            physical_start: ${{ inputs.compare_headless && '0x200000' || '0x1000000' }}
-          - profile: baseline
+          - profile: ${{ inputs.compare_gzip_initramfs && 'headless-gzip' || inputs.compare_headless && 'headless' || 'baseline' }}
+            load_mib: ${{ (inputs.compare_gzip_initramfs || inputs.compare_headless) && 2 || 16 }}
+            physical_start: ${{ (inputs.compare_gzip_initramfs || inputs.compare_headless) && '0x200000' || '0x1000000' }}
+          - profile: ${{ inputs.compare_gzip_initramfs && 'headless' || 'baseline' }}
             load_mib: 2
             physical_start: '0x200000'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       COMPARE_HEADLESS: ${{ inputs.compare_headless }}
+      COMPARE_GZIP_INITRAMFS: ${{ inputs.compare_gzip_initramfs }}
       KERNEL_PROFILE: ${{ matrix.profile }}
       QUICK_CHECK: ${{ inputs.quick_check }}
       PHYSICAL_START: ${{ matrix.physical_start }}
@@ -61,21 +66,25 @@ jobs:
             scripts/config --enable "$option"
           done
           scripts/config --set-val PHYSICAL_START "$PHYSICAL_START"
-          unused=(IPV6 VT INPUT SERIO HID_SUPPORT)
-          if [[ "$KERNEL_PROFILE" == headless ]]; then
-            for option in "${unused[@]}"; do
-              scripts/config --disable "$option"
-            done
+          disabled=()
+          if [[ "$KERNEL_PROFILE" == headless || "$KERNEL_PROFILE" == headless-gzip ]]; then
+            disabled+=(IPV6 VT INPUT SERIO HID_SUPPORT)
           fi
+          if [[ "$KERNEL_PROFILE" == headless-gzip ]]; then
+            # Keep CONFIG_KERNEL_XZ for bzImage. This changes only initramfs decoders.
+            disabled+=(RD_BZIP2 RD_LZMA RD_XZ RD_LZO RD_LZ4 RD_ZSTD)
+          fi
+          for option in "${disabled[@]}"; do
+            scripts/config --disable "$option"
+          done
           make ARCH=x86_64 olddefconfig
-          if [[ "$KERNEL_PROFILE" == headless ]]; then
-            for option in "${unused[@]}"; do
-              if grep -Eq "^CONFIG_${option}=[ym]$" .config; then
-                echo "Unexpected kernel option: CONFIG_$option" >&2
-                exit 1
-              fi
-            done
-          fi
+          for option in "${disabled[@]}"; do
+            if grep -Eq "^CONFIG_${option}=[ym]$" .config; then
+              echo "Unexpected kernel option: CONFIG_$option" >&2
+              exit 1
+            fi
+          done
+          grep -Fx 'CONFIG_KERNEL_XZ=y' .config
           grep -Fx "CONFIG_PHYSICAL_START=$PHYSICAL_START" .config
           grep -Fx "# CONFIG_RELOCATABLE is not set" .config
           for option in "${required[@]}"; do
@@ -256,7 +265,7 @@ jobs:
 
           report = Path('../report')
           sizes = (128, 20, 19, 18) if os.environ['QUICK_CHECK'] == 'true' else (128, 32, 31, 30, 29, 28, 24, *range(20, 7, -1))
-          if os.environ['COMPARE_HEADLESS'] == 'true':
+          if os.environ['COMPARE_GZIP_INITRAMFS'] == 'true' or os.environ['COMPARE_HEADLESS'] == 'true':
               sizes = (128, *range(20, 11, -1))
           rows = ['### QEMU RAM sweep', '', '| Guest RAM | Attempt 1 | Attempt 2 |', '| ---: | --- | --- |']
           stable = []
